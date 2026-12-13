@@ -9,14 +9,19 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.TagKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.IronBarsBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.SnowLayerBlock;
+import net.minecraft.world.level.block.TransparentBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.DataLayer;
@@ -56,6 +61,8 @@ public final class BlockLightTexture implements AutoCloseable {
     private static final byte COLUMN_LEAVES = 1;
     private static final byte COLUMN_LOG = 2;
     private static final byte COLUMN_SOLID = 4;
+    private static final TagKey<Block> GLASS_BLOCKS = TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath("c", "glass_blocks"));
+    private static final TagKey<Block> GLASS_PANES = TagKey.create(Registries.BLOCK, ResourceLocation.fromNamespaceAndPath("c", "glass_panes"));
     private static final long SKY_BUDGET_NS = 1_000_000L;
     private static final long BUILD_BUDGET_NS = 2_000_000L;
     private static boolean anyDirty;
@@ -452,9 +459,15 @@ public final class BlockLightTexture implements AutoCloseable {
         kind = 0;
         if (block instanceof LeavesBlock || state.is(BlockTags.LEAVES)) kind |= COLUMN_LEAVES;
         if (state.is(BlockTags.LOGS) || state.is(Blocks.BEE_NEST)) kind |= COLUMN_LOG;
-        if (!(block instanceof SnowLayerBlock) && (state.blocksMotion() || !state.getFluidState().isEmpty())) kind |= COLUMN_SOLID;
+        if (!(block instanceof SnowLayerBlock) && !isGlass(state) && (state.blocksMotion() || !state.getFluidState().isEmpty())) kind |= COLUMN_SOLID;
         columnKinds.put(state, kind);
         return kind;
+    }
+
+    private static boolean isGlass(BlockState state) {
+        Block block = state.getBlock();
+        return block instanceof TransparentBlock || block instanceof IronBarsBlock
+                || state.is(GLASS_BLOCKS) || state.is(GLASS_PANES);
     }
 
     private void setSlotHasLight(int slot, boolean hasLight) {

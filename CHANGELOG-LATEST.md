@@ -1,3 +1,3 @@
 ### Fixed
 
-- Fixed shadow flickering on LOD chunks with Voxy/Roxy.
+- Ground under glass and glass panes no longer skips cloud shadows.
