@@ -21,6 +21,9 @@ public final class CloudCoverageTexture implements AutoCloseable {
 
     private static final int PADDED = SIZE + PAD * 2;
     private static final int LINE_PAD = MAX_BLUR_RADIUS + 1;
+    private static final long CHURN_WINDOW_NS = 1_000_000_000L;
+    private static final long CHURN_INTERVAL_NS = 200_000_000L;
+    private static final long LAYER_STAGGER_NS = CHURN_INTERVAL_NS / CloudField.MAX_LAYERS;
 
     private final DynamicTexture texture;
     private final Slice[] slices = new Slice[CloudField.MAX_LAYERS];
@@ -28,8 +31,11 @@ public final class CloudCoverageTexture implements AutoCloseable {
     private final float[] scratch = new float[PADDED * PADDED];
     private final float[] line = new float[PADDED + LINE_PAD * 2];
     private final float[] columnSums = new float[PADDED];
+    private final int[] packed = new int[SIZE * SIZE];
 
     private int uploadedLayers;
+    private int packedLayers;
+    private long nextChurnBuild;
 
     public CloudCoverageTexture() {
         this.texture = new DynamicTexture(SIZE, SIZE, false);
@@ -83,9 +89,18 @@ public final class CloudCoverageTexture implements AutoCloseable {
         int dx = wantedX - slice.originX;
         int dz = wantedZ - slice.originZ;
 
-        boolean resample = !slice.populated || source.signature() != slice.signature;
         boolean recenter = Math.abs(dx) > RECENTER_MARGIN || Math.abs(dz) > RECENTER_MARGIN;
-        if (!resample && !recenter && dilate == slice.builtDilate && blur == slice.builtBlur) return false;
+        boolean resample = !slice.populated || source.signature() != slice.signature;
+        boolean refilter = dilate != slice.builtDilate || blur != slice.builtBlur;
+        if (!resample && !recenter && !refilter) return false;
+
+        long now = System.nanoTime();
+        if (slice.populated && !recenter && now - slice.lastBuild < CHURN_WINDOW_NS
+                && (now < slice.lastBuild + CHURN_INTERVAL_NS || now < nextChurnBuild)) {
+            return false;
+        }
+        slice.lastBuild = now;
+        nextChurnBuild = now + LAYER_STAGGER_NS;
 
         slice.signature = source.signature();
         slice.builtDilate = dilate;
@@ -108,27 +123,37 @@ public final class CloudCoverageTexture implements AutoCloseable {
             blur(blur);
             blur(blur);
         }
-        System.arraycopy(work, 0, slice.filtered, 0, work.length);
+        pack(layer, work);
         return true;
+    }
+
+    private void pack(int layer, float[] filtered) {
+        int shift = layer * 8;
+        int keep = ~(0xFF << shift);
+        for (int y = 0; y < SIZE; y++) {
+            int row = (y + PAD) * PADDED + PAD;
+            int out = y * SIZE;
+            for (int x = 0; x < SIZE; x++) {
+                packed[out + x] = packed[out + x] & keep | toByte(filtered[row + x]) << shift;
+            }
+        }
+        packedLayers = Math.max(packedLayers, layer + 1);
     }
 
     public void upload(int layerCount) {
         NativeImage pixels = texture.getPixels();
         if (pixels == null) return;
 
-        float[] red = slices[0].filtered;
-        float[] green = layerCount > 1 ? slices[1].filtered : null;
-        float[] blue = layerCount > 2 ? slices[2].filtered : null;
-        float[] alpha = layerCount > 3 ? slices[3].filtered : null;
-
+        if (packedLayers > layerCount) {
+            int keep = layerCount >= 4 ? -1 : (int) ((1L << (layerCount * 8)) - 1);
+            for (int i = 0; i < packed.length; i++) packed[i] &= keep;
+            for (int i = layerCount; i < slices.length; i++) slices[i].populated = false;
+            packedLayers = layerCount;
+        }
         for (int y = 0; y < SIZE; y++) {
-            int row = (y + PAD) * PADDED + PAD;
+            int out = y * SIZE;
             for (int x = 0; x < SIZE; x++) {
-                int r = toByte(red[row + x]);
-                int g = green == null ? 0 : toByte(green[row + x]);
-                int b = blue == null ? 0 : toByte(blue[row + x]);
-                int a = alpha == null ? 0 : toByte(alpha[row + x]);
-                pixels.setPixelRGBA(x, y, (a << 24) | (b << 16) | (g << 8) | r);
+                pixels.setPixelRGBA(x, y, packed[out + x]);
             }
         }
 
@@ -255,11 +280,11 @@ public final class CloudCoverageTexture implements AutoCloseable {
 
     private static final class Slice {
         final float[] raw = new float[PADDED * PADDED];
-        final float[] filtered = new float[PADDED * PADDED];
 
         int originX;
         int originZ;
         long signature;
+        long lastBuild;
         int builtDilate = -1;
         float builtBlur = -1;
         boolean populated;
